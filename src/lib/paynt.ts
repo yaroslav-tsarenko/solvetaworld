@@ -389,6 +389,25 @@ export async function getPaymentStatus(resourcePath: string): Promise<PaymentSta
  * 000.100.110 / 000.100.112 (Integrator / test mode success)
  * 000.300... / 000.600... (Conditional success)
  */
+/**
+ * Payment status for an order, asked from PayNT with the checkout id the server
+ * stored on the order at checkout (never a path supplied by the client).
+ * Returns null when the order has no checkout id or PayNT reports a payment
+ * for a different order number.
+ */
+export async function getOrderPaymentStatus(order: {
+  paymentId: string | null;
+  orderNumber: string;
+}): Promise<PaymentStatusResult | null> {
+  if (!order.paymentId || !/^[A-Za-z0-9._-]+$/.test(order.paymentId)) return null;
+  const data = await getPaymentStatus(`/v1/checkouts/${order.paymentId}/payment`);
+  if (data.merchantTransactionId && data.merchantTransactionId !== order.orderNumber) {
+    console.warn("PayNT: payment belongs to another order", { order: order.orderNumber });
+    return null;
+  }
+  return data;
+}
+
 export function isPaymentSuccessful(code: string | undefined): boolean {
   if (!code) return false;
   return /^(000\.000\.|000\.100\.1|000\.[36])/.test(code);

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { sendOrderConfirmationEmail, sendOrderInvoiceEmail } from "@/lib/email";
 import { scheduleEmail } from "@/lib/email-jobs";
-import { getPaymentStatus, isPaymentSuccessful, isPaymentPending } from "@/lib/paynt";
+import { getOrderPaymentStatus, isPaymentSuccessful, isPaymentPending } from "@/lib/paynt";
 
 export async function GET(request: NextRequest) {
   try {
@@ -54,9 +54,17 @@ export async function GET(request: NextRequest) {
     let paymentData: any = null;
 
     if (resourcePath) {
-      // Call PayNT / OPPWA Copy & Pay status verification
-      paymentData = await getPaymentStatus(resourcePath);
+      // Copy & Pay: ask PayNT about the checkout stored on this order. The
+      // resourcePath from the browser is ignored: it could point at another,
+      // cheaper payment.
+      paymentData = await getOrderPaymentStatus(order);
+      if (!paymentData) {
+        return NextResponse.json({ error: "Payment does not belong to this order" }, { status: 409 });
+      }
     } else {
+      if (order.paymentId !== paymentLinkId) {
+        return NextResponse.json({ error: "Payment does not belong to this order" }, { status: 409 });
+      }
       // Legacy Pay By Link status verification fallback
       const entityId = process.env.PAYBYLINK_ENTITY_ID || process.env.PAYNT_ENTITY_ID || "";
       const baseUrl = process.env.PAYBYLINK_BASE_URL || process.env.PAYNT_BASE_URL || "https://eu-test.oppwa.com";
@@ -79,6 +87,9 @@ export async function GET(request: NextRequest) {
         );
       }
       paymentData = await response.json();
+      if (paymentData?.merchantTransactionId && paymentData.merchantTransactionId !== order.orderNumber) {
+        return NextResponse.json({ error: "Payment does not belong to this order" }, { status: 409 });
+      }
     }
 
     console.log("PayNT/OPPWA verification response:", JSON.stringify(paymentData));
@@ -92,14 +103,18 @@ export async function GET(request: NextRequest) {
       const paidCurrency = paymentData.currency || "GBP";
       const conversionRate = Number(order.total) > 0 ? (paidAmount / Number(order.total)) : 1;
 
-      const updatedOrder = await prisma.order.update({
+      // Mark as paid once: the webhook or a reload may be confirming it right now.
+      const marked = await prisma.order.updateMany({
+        where: { id: order.id, paymentStatus: { not: "PAID" } },
+        data: { paymentStatus: "PAID", status: "CONFIRMED" },
+      });
+      const updatedOrder = await prisma.order.findUniqueOrThrow({
         where: { id: order.id },
-        data: {
-          paymentStatus: "PAID",
-          status: "CONFIRMED",
-        },
         include: { items: true },
       });
+      if (marked.count === 0) {
+        return NextResponse.json(updatedOrder);
+      }
 
       // Send order to Horolska Hub Webhook
       const hubToken = process.env.HOROLSKA_HUB_TOKEN;
@@ -176,20 +191,22 @@ export async function GET(request: NextRequest) {
 
       return NextResponse.json(updatedOrder);
     } else if (isPending) {
-      const updatedOrder = await prisma.order.update({
+      await prisma.order.updateMany({
+        where: { id: order.id, paymentStatus: { not: "PAID" } },
+        data: { paymentStatus: "PENDING" },
+      });
+      const updatedOrder = await prisma.order.findUniqueOrThrow({
         where: { id: order.id },
-        data: {
-          paymentStatus: "PENDING",
-        },
         include: { items: true },
       });
       return NextResponse.json(updatedOrder);
     } else {
-      const updatedOrder = await prisma.order.update({
+      await prisma.order.updateMany({
+        where: { id: order.id, paymentStatus: { not: "PAID" } },
+        data: { paymentStatus: "FAILED" },
+      });
+      const updatedOrder = await prisma.order.findUniqueOrThrow({
         where: { id: order.id },
-        data: {
-          paymentStatus: "FAILED",
-        },
         include: { items: true },
       });
       return NextResponse.json(updatedOrder);

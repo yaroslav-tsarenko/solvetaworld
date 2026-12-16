@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { sendOrderConfirmationEmail, sendOrderInvoiceEmail } from "@/lib/email";
 import { scheduleEmail } from "@/lib/email-jobs";
-import { getPaymentStatus, isPaymentSuccessful } from "@/lib/paynt";
+import { getOrderPaymentStatus, isPaymentPending, isPaymentSuccessful } from "@/lib/paynt";
 
 /**
  * Server-to-Server Webhook handler for PayNT / OPPWA.
@@ -18,17 +18,15 @@ export async function POST(request: NextRequest) {
 
     console.log("PayNT Webhook received payload:", JSON.stringify(body));
 
-    const resourcePath = body.resourcePath || body.payload?.resourcePath;
-    const checkoutId = body.id || body.checkoutId || body.payload?.id;
+    // The payload is unauthenticated: use it only to find the order. The payment
+    // result always comes from PayNT for the checkout id stored on that order.
+    const resourcePath: string = body.resourcePath || body.payload?.resourcePath || "";
+    const fromPath = /\/v1\/checkouts\/([^/]+)\/payment/.exec(resourcePath)?.[1];
+    const checkoutId = fromPath || body.checkoutId || body.payload?.ndc || body.ndc;
     const merchantTransactionId = body.merchantTransactionId || body.payload?.merchantTransactionId;
 
-    let paymentData = body;
-    if (resourcePath) {
-      paymentData = await getPaymentStatus(resourcePath);
-    }
-
-    const orderNumber = paymentData.merchantTransactionId || merchantTransactionId;
-    const paymentId = paymentData.id || checkoutId;
+    const orderNumber = typeof merchantTransactionId === "string" ? merchantTransactionId : undefined;
+    const paymentId = typeof checkoutId === "string" ? checkoutId : undefined;
 
     if (!orderNumber && !paymentId) {
       return NextResponse.json(
@@ -57,6 +55,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, message: "Order already marked as PAID" });
     }
 
+    const paymentData = await getOrderPaymentStatus(order);
+    if (!paymentData) {
+      return NextResponse.json({ error: "Payment does not belong to this order" }, { status: 409 });
+    }
+
     const isSuccess = isPaymentSuccessful(paymentData?.result?.code);
 
     if (isSuccess) {
@@ -64,12 +67,16 @@ export async function POST(request: NextRequest) {
       const paidCurrency = paymentData.currency || "GBP";
       const conversionRate = Number(order.total) > 0 ? paidAmount / Number(order.total) : 1;
 
-      const updatedOrder = await prisma.order.update({
+      // Mark as paid once: a second (parallel) notification changes nothing.
+      const marked = await prisma.order.updateMany({
+        where: { id: order.id, paymentStatus: { not: "PAID" } },
+        data: { paymentStatus: "PAID", status: "CONFIRMED" },
+      });
+      if (marked.count === 0) {
+        return NextResponse.json({ success: true, message: "Order already marked as PAID" });
+      }
+      const updatedOrder = await prisma.order.findUniqueOrThrow({
         where: { id: order.id },
-        data: {
-          paymentStatus: "PAID",
-          status: "CONFIRMED",
-        },
         include: { items: true },
       });
 
@@ -141,11 +148,13 @@ export async function POST(request: NextRequest) {
       );
 
       return NextResponse.json({ success: true, orderId: updatedOrder.id });
-    } else {
-      await prisma.order.update({
-        where: { id: order.id },
+    } else if (!isPaymentPending(paymentData?.result?.code)) {
+      await prisma.order.updateMany({
+        where: { id: order.id, paymentStatus: { not: "PAID" } },
         data: { paymentStatus: "FAILED" },
       });
+      return NextResponse.json({ success: false, code: paymentData?.result?.code });
+    } else {
       return NextResponse.json({ success: false, code: paymentData?.result?.code });
     }
   } catch (error: any) {
