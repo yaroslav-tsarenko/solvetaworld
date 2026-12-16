@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { uploadToR2, isR2Configured, deleteFromR2 } from "@/lib/r2";
+import { requireAdmin } from "@/lib/guards";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -14,6 +15,9 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const guard = await requireAdmin();
+  if (guard.denied) return guard.denied;
+
   try {
     const user = await getSessionUser();
     if (!user) {
@@ -116,6 +120,9 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const guard = await requireAdmin();
+  if (guard.denied) return guard.denied;
+
   try {
     const user = await getSessionUser();
     if (!user) {

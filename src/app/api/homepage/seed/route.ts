@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { requireAdmin } from "@/lib/guards";
 import { EXPRESS_PRICE, FREE_STANDARD_MIN, STANDARD_PRICE, formatGbp } from "@/lib/shipping";
 
 export async function POST() {
+  const guard = await requireAdmin();
+  if (guard.denied) return guard.denied;
+
   try {
     // Seed defaults for the admin-managed homepage blocks. The storefront home
     // page no longer renders these blocks; they remain editable in the admin

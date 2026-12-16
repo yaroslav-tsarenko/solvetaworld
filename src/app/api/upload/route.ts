@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { uploadToR2, isR2Configured } from "@/lib/r2";
+import { requireAdmin } from "@/lib/guards";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -9,6 +10,9 @@ const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp", "image/avif", "i
 const MAX_SIZE = 4 * 1024 * 1024; // Vercel serverless body limit is ~4.5MB
 
 export async function POST(request: NextRequest) {
+  const guard = await requireAdmin();
+  if (guard.denied) return guard.denied;
+
   try {
     const user = await getSessionUser();
     if (!user) {

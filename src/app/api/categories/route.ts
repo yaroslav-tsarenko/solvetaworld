@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
 import { slugify } from "@/lib/utils/slugify";
+import { requireAdmin } from "@/lib/guards";
 
 const CATEGORIES_CACHE_HEADERS = {
   "Cache-Control": "public, s-maxage=300, stale-while-revalidate=86400",
@@ -77,6 +78,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const guard = await requireAdmin();
+  if (guard.denied) return guard.denied;
+
   try {
     const body = await request.json();
     const validated = categorySchema.parse(body);

@@ -5,16 +5,20 @@ import { productSchema } from "@/lib/validators/product";
 import { PRODUCTS_PER_PAGE } from "@/lib/utils/constants";
 import { slugify } from "@/lib/utils/slugify";
 import { Prisma } from "@prisma/client";
+import { isAdmin, requireAdmin } from "@/lib/guards";
+import { getSessionUser } from "@/lib/auth";
 
 export async function GET(request: NextRequest) {
+  // Public: the storefront catalogue reads this. Only admins may see drafts.
+  const admin = isAdmin(await getSessionUser());
   try {
     const { searchParams } = new URL(request.url);
     const page = parseInt(searchParams.get("page") || "1");
-    const pageSize = parseInt(searchParams.get("pageSize") || String(PRODUCTS_PER_PAGE));
+    const pageSize = Math.min(Math.max(parseInt(searchParams.get("pageSize") || String(PRODUCTS_PER_PAGE)) || PRODUCTS_PER_PAGE, 1), 100);
     const search = searchParams.get("search") || "";
     const category = searchParams.get("category") || "";
     const sort = searchParams.get("sort") || "newest";
-    const status = searchParams.get("status") || "";
+    const status = admin ? searchParams.get("status") || "" : "";
     const minPrice = searchParams.get("minPrice");
     const maxPrice = searchParams.get("maxPrice");
     const inStock = searchParams.get("inStock");
@@ -116,7 +120,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(
       {
-        data: products,
+        data: admin ? products : products.map(({ costPrice: _cost, ...p }) => p),
         total,
         page,
         pageSize,
@@ -139,6 +143,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const guard = await requireAdmin();
+  if (guard.denied) return guard.denied;
+
   try {
     const body = await request.json();
     const validated = productSchema.parse(body);
