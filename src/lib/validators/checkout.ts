@@ -44,3 +44,14 @@ export const checkoutSchema = z.object({
 });
 
 export type CheckoutFormData = z.infer<typeof checkoutSchema>;
+
+export const checkoutItemsSchema = z
+  .array(
+    z.object({
+      productId: z.string().min(1).max(64),
+      quantity: z.number().int().min(1).max(100),
+      variantName: z.string().max(200).nullish(),
+    }),
+  )
+  .min(1)
+  .max(50);

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { checkoutSchema } from "@/lib/validators/checkout";
+import { checkoutItemsSchema, checkoutSchema } from "@/lib/validators/checkout";
 import { getSessionUser } from "@/lib/auth";
 import { resolveDiscount, markDiscountUsed } from "@/lib/discounts";
 import { shippingCost as shippingCostFor } from "@/lib/shipping";
@@ -13,11 +13,18 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const validated = checkoutSchema.parse(body);
-    const { items, locale } = body;
-
-    if (!items || items.length === 0) {
-      return NextResponse.json({ error: "Cart is empty" }, { status: 400 });
+    const { locale } = body;
+    const parsedItems = checkoutItemsSchema.safeParse(body?.items);
+    if (!parsedItems.success) {
+      return NextResponse.json({ error: "Invalid cart" }, { status: 400 });
     }
+    // Merge repeated lines so the stock check sees the real total per product.
+    const merged = new Map<string, { productId: string; quantity: number; variantName?: string | null }>();
+    for (const it of parsedItems.data) {
+      const prev = merged.get(it.productId);
+      merged.set(it.productId, prev ? { ...prev, quantity: prev.quantity + it.quantity } : { ...it });
+    }
+    const items = [...merged.values()];
 
     if (!validated.contact.email) {
       return NextResponse.json({ error: "Email is required" }, { status: 400 });
@@ -32,15 +39,20 @@ export async function POST(request: NextRequest) {
 
     const productIds = items.map((item: { productId: string }) => item.productId);
     const products = await prisma.product.findMany({
-      where: { id: { in: productIds } },
+      where: { id: { in: productIds }, status: "ACTIVE" },
     });
 
     const productMap = new Map(products.map((p) => [p.id, p]));
 
-    let subtotal = 0;
-    const orderItems = items.map((item: { productId: string; quantity: number; variantName?: string }) => {
+    for (const item of items) {
       const product = productMap.get(item.productId);
-      if (!product) throw new Error(`Product ${item.productId} not found`);
+      if (!product) return NextResponse.json({ error: "A product in your cart is no longer available" }, { status: 400 });
+      if (product.quantity < item.quantity) return NextResponse.json({ error: `Not enough stock for ${product.name}` }, { status: 409 });
+    }
+
+    let subtotal = 0;
+    const orderItems = items.map((item) => {
+      const product = productMap.get(item.productId)!;
 
       const itemTotal = Number(product.price) * item.quantity;
       subtotal += itemTotal;
@@ -169,11 +181,7 @@ export async function POST(request: NextRequest) {
     );
   } catch (error: any) {
     console.error("Error creating order:", error);
-    return NextResponse.json({
-      error: "Failed to create order",
-      details: error.message || String(error),
-      stack: error.stack
-    }, { status: 500 });
+    return NextResponse.json({ error: "Failed to create order" }, { status: 500 });
   }
 }
 
